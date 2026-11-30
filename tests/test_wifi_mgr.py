@@ -47,5 +47,64 @@ class TestSans4G(unittest.TestCase):
         self.assertFalse(hasattr(wifi_mgr, "get_ap_config"))
 
 
+@patch("core.config.lan_default_route", return_value=False)
+@patch("core.config.lan_internet_secours", return_value=True)
+@patch("core.config.lan_interface", return_value="eth0")
+@patch("services.wifi_mgr._lan_gateway", return_value="10.103.40.1")
+@patch("services.wifi_mgr._secours_route", return_value=True)
+class TestSecoursLan(unittest.TestCase):
+    """Secours Internet par le LAN filaire (voir core/wifi.md). Simulations seulement."""
+
+    def setUp(self):
+        wifi_mgr._secours_compteur = 0
+
+    def _tour(self, internet, actif=False):
+        """Un passage de manage_lan_secours ; internet = {interface: bool}."""
+        with patch("services.wifi_mgr._secours_route_active", return_value=actif), \
+             patch("services.wifi_mgr.internet_via", side_effect=lambda i: internet.get(i, False)):
+            wifi_mgr.manage_lan_secours()
+
+    def test_wifi_ok_pas_de_secours(self, route, *_):
+        for _ in range(3):
+            self._tour({"wlan0": True})
+        route.assert_not_called()
+
+    def test_bascule_apres_deux_echecs(self, route, *_):
+        self._tour({"eth0": True})
+        route.assert_not_called()
+        self._tour({"eth0": True})
+        route.assert_called_once_with("replace", "eth0", "10.103.40.1")
+
+    def test_lan_sans_internet_route_retiree(self, route, *_):
+        self._tour({})
+        self._tour({})
+        self.assertEqual([c.args[0] for c in route.call_args_list], ["replace", "del"])
+
+    def test_retour_du_wifi_retire_la_route(self, route, *_):
+        self._tour({"wlan0": True, "eth0": True}, actif=True)
+        route.assert_not_called()
+        self._tour({"wlan0": True, "eth0": True}, actif=True)
+        route.assert_called_once_with("del", "eth0")
+
+    def test_secours_actif_et_wifi_toujours_coupe(self, route, *_):
+        for _ in range(3):
+            self._tour({"eth0": True}, actif=True)
+        route.assert_not_called()
+
+    def test_sans_passerelle_rien(self, route, gw, *_):
+        gw.return_value = ""
+        self._tour({})
+        self._tour({})
+        route.assert_not_called()
+
+    def test_desactive_retire_une_route_restee(self, route, _gw, _iface, secours, _ldr):
+        secours.return_value = False
+        self._tour({}, actif=True)
+        route.assert_called_once_with("del", "eth0")
+        route.reset_mock()
+        self._tour({}, actif=False)
+        route.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

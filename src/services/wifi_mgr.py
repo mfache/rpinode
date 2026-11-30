@@ -1,4 +1,5 @@
 import logging
+import re
 import shlex
 import socket
 import subprocess
@@ -27,6 +28,10 @@ def run_wifi_manager():
             manage_wifi(force=False)
         except Exception as e:
             logger.error(f"Erreur dans manage_wifi: {e}")
+        try:
+            manage_lan_secours()
+        except Exception as e:
+            logger.error(f"Erreur dans manage_lan_secours: {e}")
         time.sleep(60) # Vérification toutes les minutes
 
 def manage_wifi(force=False):
@@ -69,6 +74,115 @@ def manage_wifi(force=False):
     else:
         # RÈGLE C: Pas de config chantier, la 4G suffit (plus de point d'accès).
         logger.debug("wwan0 OK et pas de config WiFi chantier : rien à faire sur wlan0.")
+
+# --- Secours Internet par le LAN filaire (voir wifi.md, « SECOURS PAR LE LAN ») ---
+
+# Cibles testées : Internet est joignable si l'une d'elles répond.
+INTERNET_TARGETS = ("8.8.8.8", "1.1.1.1")
+# Métrique de la route provisoire : sous celle du Wi-Fi (600), donc prioritaire.
+LAN_SECOURS_METRIC = 50
+# Nombre de vérifications consécutives avant de basculer (dans un sens ou l'autre).
+LAN_SECOURS_CONFIRMATIONS = 2
+
+_secours_compteur = 0
+
+
+def internet_via(interface):
+    """True si Internet répond en sortant par cette interface (ping lié à l'interface :
+    il n'utilise que les routes de cette interface, pas la route par défaut)."""
+    return any(ping_check(interface=interface, target=t) for t in INTERNET_TARGETS)
+
+
+def _lan_gateway(dev):
+    """Passerelle du LAN filaire, même quand le profil est en never-default :
+    passerelle active, sinon option « routers » du bail DHCP, sinon celle du profil."""
+    def nm_get(args):
+        res = subprocess.run(["nmcli", "-g"] + args, capture_output=True, text=True, timeout=10)
+        return res.stdout.strip() if res.returncode == 0 else ""
+
+    gw = nm_get(["IP4.GATEWAY", "dev", "show", dev])
+    if gw:
+        return gw
+    match = re.search(r"routers = ([0-9.]+)", nm_get(["DHCP4.OPTION", "dev", "show", dev]))
+    if match:
+        return match.group(1)
+    con = nm_get(["GENERAL.CONNECTION", "dev", "show", dev])
+    return nm_get(["ipv4.gateway", "con", "show", con]) if con else ""
+
+
+def _secours_route_active(dev):
+    res = subprocess.run(["ip", "-4", "route", "show", "default", "dev", dev, "metric", str(LAN_SECOURS_METRIC)],
+                         capture_output=True, text=True, timeout=10)
+    return bool(res.stdout.strip())
+
+
+def _secours_route(action, dev, gateway=None):
+    """Ajoute (replace) ou retire la route par défaut provisoire par le LAN. Elle est
+    posée hors NetworkManager (non persistante) : un redémarrage la fait disparaître."""
+    cmd = ["sudo", "ip", "-4", "route", action, "default"]
+    if gateway:
+        cmd += ["via", gateway]
+    cmd += ["dev", dev, "metric", str(LAN_SECOURS_METRIC)]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+    if res.returncode != 0:
+        logger.error(f"ip route {action} (secours LAN) a échoué : {res.stderr.strip()}")
+    return res.returncode == 0
+
+
+def manage_lan_secours():
+    """Secours Internet par le LAN filaire, si la config lan_internet_secours l'autorise.
+
+    Sans Internet par la 4G (wwan0) ni par le Wi-Fi (wlan0) pendant
+    LAN_SECOURS_CONFIRMATIONS vérifications, et si Internet répond par la passerelle
+    du LAN, une route par défaut provisoire passe par le LAN. Elle est retirée dès
+    que la 4G ou le Wi-Fi répondent de nouveau (même nombre de vérifications)."""
+    global _secours_compteur
+    from core.config import lan_interface, lan_internet_secours, lan_default_route
+
+    dev = lan_interface()
+    actif = _secours_route_active(dev)
+
+    if not lan_internet_secours() or lan_default_route():
+        # Désactivé (ou le LAN fournit déjà la route par défaut) : rien de provisoire.
+        if actif:
+            logger.info(f"Secours LAN désactivé dans la config : route provisoire par {dev} retirée.")
+            _secours_route("del", dev)
+        _secours_compteur = 0
+        return
+
+    acces_normal = internet_via("wwan0") or internet_via(WLAN_IFACE)
+
+    if actif:
+        if not acces_normal:
+            _secours_compteur = 0
+            return
+        _secours_compteur += 1
+        if _secours_compteur >= LAN_SECOURS_CONFIRMATIONS:
+            logger.warning(f"Internet revenu par la 4G ou le Wi-Fi : fin du secours par le LAN {dev}.")
+            _secours_route("del", dev)
+            _secours_compteur = 0
+        return
+
+    if acces_normal:
+        _secours_compteur = 0
+        return
+    _secours_compteur += 1
+    if _secours_compteur < LAN_SECOURS_CONFIRMATIONS:
+        return
+
+    gateway = _lan_gateway(dev)
+    if not gateway:
+        logger.info(f"Pas d'Internet par la 4G ni le Wi-Fi, et pas de passerelle connue sur {dev} : pas de secours.")
+        return
+    if not _secours_route("replace", dev, gateway):
+        return
+    if internet_via(dev):
+        logger.warning(f"Pas d'Internet par la 4G ni le Wi-Fi : secours par le LAN {dev} (passerelle {gateway}).")
+        _secours_compteur = 0
+    else:
+        logger.info(f"Pas d'Internet par la 4G ni le Wi-Fi, ni par la passerelle {gateway} du LAN : route retirée.")
+        _secours_route("del", dev)
+
 
 def _connect_site_wifi(site_id, wifi_config, force=False):
     # On utilise une connexion nommée d'après le chantier pour nmcli

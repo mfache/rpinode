@@ -17,3 +17,13 @@ Changement (services/wifi_mgr.py, règle A) : en cas de perte de wwan0, l'ordre 
 3. sinon rien (plus de point d'accès depuis le 2026-10-27).
 Le chantier courant vient de la base (node_presence.is_current). Sans 4G il n'y a pas d'antenne pour le déterminer : il a été désigné à la main avec `python3 src/services/presence.py H66` (effacé au redémarrage du boîtier, conservé lors d'une simple relance de rpinode depuis le 2026-10-25).
 À revoir quand la 4G fonctionnera : garder cet ordre, ou revenir à « sauf perte de wwan0 ».
+
+SECOURS INTERNET PAR LE LAN FILAIRE (2026-11-30)
+
+Contexte : sur CCSE, le Wi-Fi `INBW-External` reste associé mais n'a Internet qu'en journée (semaine 07:31-18:00, samedi jusqu'à 14:00, rien le dimanche). Le LAN GTB (eth0, `never-default`) a sa propre sortie Internet par sa passerelle. Le boîtier restait hors ligne (Tailscale, synchro docs) toute la nuit et le week-end, alors qu'il avait Internet par le câble.
+Fonctionnement (services/wifi_mgr.py, `manage_lan_secours`, à chaque tour de la boucle, après `manage_wifi`) :
+1. Seulement si la config `lan_internet_secours` vaut true (false par défaut : le client doit accepter que le boîtier sorte par son réseau) et `lan_default_route` vaut false.
+2. Internet est testé par interface (`ping -I`, 8.8.8.8 ou 1.1.1.1) : 4G (wwan0) puis Wi-Fi (wlan0). L'association à la borne ne suffit pas.
+3. Après 2 vérifications sans Internet par la 4G ni le Wi-Fi, une route par défaut provisoire passe par la passerelle du LAN (passerelle active, sinon option `routers` du bail DHCP, sinon celle du profil), métrique 50, posée par `ip route` hors NetworkManager. Si Internet ne répond pas non plus par le LAN, elle est retirée aussitôt.
+4. Dès que la 4G ou le Wi-Fi répondent de nouveau pendant 2 vérifications (le test par interface passe par leur propre route, même quand celle du LAN est prioritaire), la route provisoire est retirée.
+La route n'est pas persistante : un redémarrage ou une réapplication du profil LAN la font disparaître ; elle est reposée au tour suivant si besoin (environ 2 minutes).
