@@ -52,6 +52,21 @@ class TestDeviceMgr(unittest.TestCase):
             self.assertIn("capabilities", p)
             self.assertIn("is_moxa", p)
 
+    def test_integrated_uarts_skip_console(self):
+        """Les UART intégrés (ttyAMA*) sont listés, sauf celui qui sert de console noyau."""
+        import tempfile
+        import src.services.device_mgr as dm
+        with tempfile.TemporaryDirectory() as tmp:
+            sys_tty = Path(tmp) / "sys"
+            dev = Path(tmp) / "dev"
+            dev.mkdir()
+            for name in ("ttyAMA0", "ttyAMA5"):
+                (sys_tty / name / "device").mkdir(parents=True)
+                (dev / name).touch()
+            (sys_tty / "ttyAMA3" / "device").mkdir(parents=True)  # sans nœud /dev : ignoré
+            with patch.object(dm, "_console_ttys", return_value={"ttyAMA0"}):
+                self.assertEqual(dm._integrated_uarts(sys_tty, dev), ["ttyAMA5"])
+
     def test_qualifications_crud_and_dirty_lifecycle(self):
         """Teste le cycle complet d'enregistrement, is_dirty et synchronisation des qualifications."""
         hw_key = "usb-test-cp2102-custom-if00-port0"

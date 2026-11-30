@@ -75,6 +75,12 @@ def lan_port_labels() -> dict:
     return labels if isinstance(labels, dict) else {}
 
 
+def serial_port_labels() -> dict:
+    """Noms affichés des ports série intégrés, ex. {"ttyAMA5": "COM4 RS-485"} (facultatif)."""
+    labels = load_config().get("serial_port_labels")
+    return labels if isinstance(labels, dict) else {}
+
+
 def lan_default_route() -> bool:
     """True si le LAN filaire du chantier peut fournir la route par défaut."""
     return bool(load_config().get("lan_default_route"))

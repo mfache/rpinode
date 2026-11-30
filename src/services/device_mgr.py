@@ -271,6 +271,27 @@ def _get_tty_driver(tty_name: str) -> str:
         pass
     return ""
 
+def _console_ttys() -> set:
+    """ttys servant de console noyau (console=ttyS0,115200 dans /proc/cmdline)."""
+    try:
+        cmdline = Path("/proc/cmdline").read_text()
+    except OSError:
+        return set()
+    return {m.split(",")[0] for m in re.findall(r"console=(\S+)", cmdline)}
+
+
+def _integrated_uarts(sys_tty: Path = Path("/sys/class/tty"), dev_dir: Path = Path("/dev")) -> list:
+    """UART de la carte (ttyAMA*) utilisables pour un bus : présents dans /dev, hors console."""
+    consoles = _console_ttys()
+    names = []
+    for tty_dir in sorted(sys_tty.glob("ttyAMA*")):
+        name = tty_dir.name
+        if name in consoles or not (tty_dir / "device").exists() or not (dev_dir / name).exists():
+            continue
+        names.append(name)
+    return names
+
+
 def list_serial_ports(include_modems: bool = False, filter_capability: str | None = None) -> list:
     """
     Liste les ports série disponibles sur le système en intégrant les qualifications enregistrées.
@@ -430,6 +451,58 @@ def list_serial_ports(include_modems: bool = False, filter_capability: str | Non
                 seen_paths.add(real_path)
     except Exception as e:
         logger.warning(f"Erreur parcours sys/class/tty: {e}")
+
+    # 3. UART intégrés à la carte (ex. ports RS-232/RS-485 du boîtier EDATEC)
+    try:
+        from core.config import serial_port_labels
+        labels = serial_port_labels()
+        for tty_name in _integrated_uarts():
+            real_path = f"/dev/{tty_name}"
+            if real_path in seen_paths:
+                continue
+            q = qualifs.get(tty_name) or qualifs.get(real_path)
+            if q:
+                physical_type = str(q["physical_type"])
+                user_label = str(q["user_label"])
+                capabilities = list(q.get("capabilities", []))
+                notes = str(q.get("notes", "") or "")
+                is_dirty = bool(q.get("is_dirty", 0))
+                synced_at = q.get("synced_at")
+            else:
+                physical_type = "generic_serial"
+                user_label = labels.get(tty_name) or f"Port série intégré {tty_name}"
+                capabilities = ["bacnet_mstp", "modbus_rtu"]
+                notes = ""
+                is_dirty = False
+                synced_at = None
+
+            if filter_capability and filter_capability not in capabilities:
+                continue
+
+            ports.append({
+                "path": real_path,
+                "by_id": real_path,
+                "by_id_name": tty_name,
+                "hardware_key": tty_name,
+                "tty_name": tty_name,
+                "driver": "uart",
+                "driver_label": "UART intégré",
+                "description": user_label,
+                "user_label": user_label,
+                "physical_type": physical_type,
+                "physical_type_label": PHYSICAL_TYPES.get(physical_type, physical_type),
+                "is_qualified": bool(q),
+                "is_dirty": is_dirty,
+                "synced_at": synced_at,
+                "notes": notes,
+                "is_moxa": False,
+                "is_modem": False,
+                "is_rs485": physical_type == "rs485" or "bacnet_mstp" in capabilities or "modbus_rtu" in capabilities,
+                "capabilities": capabilities,
+            })
+            seen_paths.add(real_path)
+    except Exception as e:
+        logger.warning(f"Erreur parcours des UART intégrés: {e}")
 
     # Trier : Passerelles qualifiées/Moxa en premier
     ports.sort(key=lambda p: (0 if p["is_moxa"] else (1 if p["is_qualified"] else (3 if p["is_modem"] else 2)), p["path"]))
