@@ -296,6 +296,15 @@ class BacnetMqttDaemon:
             i += 1
         return obj_list
 
+    @staticmethod
+    def _texte_valeur(v):
+        """Valeur lisible : un AnyAtomic (present-value d'un planning) s'affichait en repr Python."""
+        if v is None:
+            return None
+        if hasattr(v, "get_value"):
+            v = v.get_value()
+        return str(v)
+
     async def _read_name_value(self, ip, obj_str):
         try:
             name = str(await asyncio.wait_for(
@@ -303,7 +312,7 @@ class BacnetMqttDaemon:
         except (Exception, ErrorRejectAbortNack):
             name = "Inconnu"
         try:
-            val = str(await asyncio.wait_for(
+            val = self._texte_valeur(await asyncio.wait_for(
                 self.app.read_property(Address(ip), obj_str, "present-value"), timeout=2.0))
         except (Exception, ErrorRejectAbortNack):
             val = None
@@ -336,7 +345,7 @@ class BacnetMqttDaemon:
                     name = d.get("object-name")
                     val = d.get("present-value")
                     out[o] = (str(name) if name is not None else "Inconnu",
-                              str(val) if val is not None else None)
+                              self._texte_valeur(val))
                 i += len(chunk)
                 continue
             out[obj_strs[i]] = await self._read_name_value(ip, obj_strs[i])
