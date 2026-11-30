@@ -103,7 +103,8 @@ def _lan_gateway(dev):
     gw = nm_get(["IP4.GATEWAY", "dev", "show", dev])
     if gw:
         return gw
-    match = re.search(r"routers = ([0-9.]+)", nm_get(["DHCP4.OPTION", "dev", "show", dev]))
+    # « routers » seul : la liste contient aussi « requested_routers = 1 ».
+    match = re.search(r"(?<!\w)routers = (\d+\.\d+\.\d+\.\d+)", nm_get(["DHCP4.OPTION", "dev", "show", dev]))
     if match:
         return match.group(1)
     con = nm_get(["GENERAL.CONNECTION", "dev", "show", dev])

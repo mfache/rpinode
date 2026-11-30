@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from services import wifi_mgr
 
@@ -104,6 +104,31 @@ class TestSecoursLan(unittest.TestCase):
         route.reset_mock()
         self._tour({}, actif=False)
         route.assert_not_called()
+
+
+class TestPasserelleLan(unittest.TestCase):
+    # Sortie réelle de « nmcli -g DHCP4.OPTION dev show eth0 » sur rpi01 (CCSE, never-default).
+    DHCP = ("dhcp_client_identifier = 01\\:dc\\:a6\\:32\\:c6\\:b0\\:87 | dhcp_lease_time = 86400 | "
+            "requested_routers = 1 | requested_static_routes = 1 | routers = 10.103.40.1 | "
+            "subnet_mask = 255.255.255.0")
+
+    def _nmcli(self, sorties):
+        def run(cmd, **_):
+            champ = cmd[2]
+            return Mock(returncode=0, stdout=sorties.get(champ, ""))
+        return patch("services.wifi_mgr.subprocess.run", side_effect=run)
+
+    def test_routers_du_bail_dhcp_pas_requested_routers(self):
+        with self._nmcli({"DHCP4.OPTION": self.DHCP}):
+            self.assertEqual(wifi_mgr._lan_gateway("eth0"), "10.103.40.1")
+
+    def test_passerelle_active_prioritaire(self):
+        with self._nmcli({"IP4.GATEWAY": "192.168.1.1", "DHCP4.OPTION": self.DHCP}):
+            self.assertEqual(wifi_mgr._lan_gateway("eth0"), "192.168.1.1")
+
+    def test_passerelle_du_profil_en_dernier(self):
+        with self._nmcli({"GENERAL.CONNECTION": "eth0-manual", "ipv4.gateway": "172.16.0.1"}):
+            self.assertEqual(wifi_mgr._lan_gateway("eth0"), "172.16.0.1")
 
 
 if __name__ == "__main__":
