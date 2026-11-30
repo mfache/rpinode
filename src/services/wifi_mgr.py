@@ -83,8 +83,12 @@ INTERNET_TARGETS = ("8.8.8.8", "1.1.1.1")
 LAN_SECOURS_METRIC = 50
 # Nombre de vérifications consécutives avant de basculer (dans un sens ou l'autre).
 LAN_SECOURS_CONFIRMATIONS = 2
+# Mode « LAN préféré » : tours à attendre avant de retester le LAN après un échec
+# (chaque essai fait passer tout le trafic par le LAN pendant quelques secondes).
+LAN_PREFERE_REESSAI = 10
 
 _secours_compteur = 0
+_lan_reessai = 0
 
 
 def internet_via(interface):
@@ -138,7 +142,7 @@ def manage_lan_secours():
     du LAN, une route par défaut provisoire passe par le LAN. Elle est retirée dès
     que la 4G ou le Wi-Fi répondent de nouveau (même nombre de vérifications)."""
     global _secours_compteur
-    from core.config import lan_interface, lan_internet_secours, lan_default_route
+    from core.config import lan_interface, lan_internet_secours, lan_internet_prefere, lan_default_route
 
     dev = lan_interface()
     actif = _secours_route_active(dev)
@@ -149,6 +153,10 @@ def manage_lan_secours():
             logger.info(f"Secours LAN désactivé dans la config : route provisoire par {dev} retirée.")
             _secours_route("del", dev)
         _secours_compteur = 0
+        return
+
+    if lan_internet_prefere():
+        _lan_prefere(dev, actif)
         return
 
     acces_normal = internet_via("wwan0") or internet_via(WLAN_IFACE)
@@ -171,18 +179,53 @@ def manage_lan_secours():
     if _secours_compteur < LAN_SECOURS_CONFIRMATIONS:
         return
 
+    if _essayer_lan(dev, "Pas d'Internet par la 4G ni le Wi-Fi"):
+        _secours_compteur = 0
+
+
+def _lan_prefere(dev, actif):
+    """Mode « LAN préféré » : la route provisoire par le LAN est posée dès qu'Internet
+    y répond. Elle n'est retirée que si le LAN perd Internet pendant
+    LAN_SECOURS_CONFIRMATIONS vérifications ET que la 4G ou le Wi-Fi répondent ;
+    le LAN est alors retesté tous les LAN_PREFERE_REESSAI tours."""
+    global _secours_compteur, _lan_reessai
+
+    if actif:
+        if internet_via(dev):
+            _secours_compteur = 0
+            return
+        _secours_compteur += 1
+        if _secours_compteur < LAN_SECOURS_CONFIRMATIONS:
+            return
+        if internet_via("wwan0") or internet_via(WLAN_IFACE):
+            logger.warning(f"Plus d'Internet par le LAN {dev} : retour sur la 4G ou le Wi-Fi.")
+            _secours_route("del", dev)
+            _secours_compteur = 0
+            _lan_reessai = LAN_PREFERE_REESSAI
+        return
+
+    if _lan_reessai > 0:
+        _lan_reessai -= 1
+        return
+    if not _essayer_lan(dev, "LAN préféré"):
+        _lan_reessai = LAN_PREFERE_REESSAI
+
+
+def _essayer_lan(dev, motif):
+    """Pose la route provisoire par la passerelle du LAN et la garde si Internet y
+    répond ; sinon la retire. Retourne True si la route est en place."""
     gateway = _lan_gateway(dev)
     if not gateway:
-        logger.info(f"Pas d'Internet par la 4G ni le Wi-Fi, et pas de passerelle connue sur {dev} : pas de secours.")
-        return
+        logger.info(f"{motif}, mais pas de passerelle connue sur {dev} : Internet par le LAN impossible.")
+        return False
     if not _secours_route("replace", dev, gateway):
-        return
+        return False
     if internet_via(dev):
-        logger.warning(f"Pas d'Internet par la 4G ni le Wi-Fi : secours par le LAN {dev} (passerelle {gateway}).")
-        _secours_compteur = 0
-    else:
-        logger.info(f"Pas d'Internet par la 4G ni le Wi-Fi, ni par la passerelle {gateway} du LAN : route retirée.")
-        _secours_route("del", dev)
+        logger.warning(f"{motif} : Internet par le LAN {dev} (passerelle {gateway}).")
+        return True
+    logger.info(f"{motif}, mais pas d'Internet par la passerelle {gateway} du LAN : route retirée.")
+    _secours_route("del", dev)
+    return False
 
 
 def _connect_site_wifi(site_id, wifi_config, force=False):

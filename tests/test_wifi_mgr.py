@@ -106,6 +106,53 @@ class TestSecoursLan(unittest.TestCase):
         route.assert_not_called()
 
 
+@patch("core.config.lan_default_route", return_value=False)
+@patch("core.config.lan_internet_prefere", return_value=True)
+@patch("core.config.lan_internet_secours", return_value=True)
+@patch("core.config.lan_interface", return_value="eth0")
+@patch("services.wifi_mgr._lan_gateway", return_value="10.103.40.1")
+@patch("services.wifi_mgr._secours_route", return_value=True)
+class TestLanPrefere(unittest.TestCase):
+    """Mode « LAN préféré » : le câble d'abord, 4G et Wi-Fi en secours. Simulations."""
+
+    def setUp(self):
+        wifi_mgr._secours_compteur = 0
+        wifi_mgr._lan_reessai = 0
+
+    _tour = TestSecoursLan._tour
+
+    def test_cable_pris_tout_de_suite_meme_si_wifi_ok(self, route, *_):
+        self._tour({"wlan0": True, "eth0": True})
+        route.assert_called_once_with("replace", "eth0", "10.103.40.1")
+
+    def test_cable_ok_route_gardee(self, route, *_):
+        for _ in range(3):
+            self._tour({"wlan0": True, "eth0": True}, actif=True)
+        route.assert_not_called()
+
+    def test_cable_perdu_retour_wifi_apres_deux_echecs(self, route, *_):
+        self._tour({"wlan0": True}, actif=True)
+        route.assert_not_called()
+        self._tour({"wlan0": True}, actif=True)
+        route.assert_called_once_with("del", "eth0")
+        self.assertEqual(wifi_mgr._lan_reessai, wifi_mgr.LAN_PREFERE_REESSAI)
+
+    def test_cable_perdu_et_rien_d_autre_route_gardee(self, route, *_):
+        for _ in range(3):
+            self._tour({}, actif=True)
+        route.assert_not_called()
+
+    def test_cable_sans_internet_retente_plus_tard(self, route, *_):
+        self._tour({"wlan0": True})
+        self.assertEqual([c.args[0] for c in route.call_args_list], ["replace", "del"])
+        route.reset_mock()
+        for _ in range(wifi_mgr.LAN_PREFERE_REESSAI):
+            self._tour({"wlan0": True})
+        route.assert_not_called()
+        self._tour({"wlan0": True, "eth0": True})
+        route.assert_called_once_with("replace", "eth0", "10.103.40.1")
+
+
 class TestPasserelleLan(unittest.TestCase):
     # Sortie réelle de « nmcli -g DHCP4.OPTION dev show eth0 » sur rpi01 (CCSE, never-default).
     DHCP = ("dhcp_client_identifier = 01\\:dc\\:a6\\:32\\:c6\\:b0\\:87 | dhcp_lease_time = 86400 | "

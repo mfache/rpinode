@@ -34,7 +34,10 @@ DEFAULT_CONFIG = {
     # nuit, mais toujours associé), une route par défaut provisoire passe par la
     # passerelle du LAN, retirée dès que la 4G ou le Wi-Fi répondent de nouveau.
     # À n'activer que si le client accepte que le boîtier sorte par son réseau.
-    "lan_internet_secours": False
+    "lan_internet_secours": False,
+    # Avec lan_internet_secours : le LAN filaire passe EN PREMIER dès qu'Internet y
+    # répond, la 4G et le Wi-Fi ne servent plus que de secours (voir core/wifi.md).
+    "lan_internet_prefere": False
 }
 
 def load_config() -> dict:
@@ -80,6 +83,11 @@ def lan_default_route() -> bool:
 def lan_internet_secours() -> bool:
     """True si le LAN filaire peut servir de secours Internet (route provisoire)."""
     return bool(load_config().get("lan_internet_secours"))
+
+
+def lan_internet_prefere() -> bool:
+    """True si le LAN filaire est la sortie Internet préférée (4G et Wi-Fi en secours)."""
+    return bool(load_config().get("lan_internet_prefere"))
 
 
 def save_config(config: dict) -> None:

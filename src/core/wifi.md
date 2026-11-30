@@ -27,3 +27,8 @@ Fonctionnement (services/wifi_mgr.py, `manage_lan_secours`, à chaque tour de la
 3. Après 2 vérifications sans Internet par la 4G ni le Wi-Fi, une route par défaut provisoire passe par la passerelle du LAN (passerelle active, sinon option `routers` du bail DHCP, sinon celle du profil), métrique 50, posée par `ip route` hors NetworkManager. Si Internet ne répond pas non plus par le LAN, elle est retirée aussitôt.
 4. Dès que la 4G ou le Wi-Fi répondent de nouveau pendant 2 vérifications (le test par interface passe par leur propre route, même quand celle du LAN est prioritaire), la route provisoire est retirée.
 La route n'est pas persistante : un redémarrage ou une réapplication du profil LAN la font disparaître ; elle est reposée au tour suivant si besoin (environ 2 minutes).
+
+Mode « LAN préféré » (config `lan_internet_prefere` = true, en plus de `lan_internet_secours`), demandé par Marc le 2026-11-30 pour CCSE : le câble passe en premier, la 4G et le Wi-Fi ne servent que de secours.
+1. La route provisoire est posée dès le premier tour si Internet répond par le LAN, même si le Wi-Fi fonctionne.
+2. Elle est retirée seulement si le LAN perd Internet pendant 2 vérifications ET que la 4G ou le Wi-Fi répondent (sinon rien de mieux : elle reste).
+3. Après un retrait ou un essai raté, le LAN est retesté tous les 10 tours (environ 10 minutes) : chaque essai fait passer tout le trafic par le LAN pendant quelques secondes.
