@@ -3700,8 +3700,8 @@ class WebAdminHandler(BaseHTTPRequestHandler):
             logger.error(f"Erreur handle_ip_scan_purge_offline : {e}", exc_info=True)
             self.send_json({"status": "error", "message": str(e)})
 
-    def send_json(self, data):
-        self.send_response(200)
+    def send_json(self, data, status_code=200):
+        self.send_response(status_code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.end_headers()
         self.wfile.write(json.dumps(data).encode("utf-8"))
