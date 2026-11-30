@@ -559,6 +559,10 @@ def start_mstp_session(params: dict, user: str = "local") -> tuple[bool, str]:
         return False, "Choisissez un périphérique série (passerelle RS-485)."
     if not os.path.exists(device):
         return False, f"Périphérique introuvable ({device}). Vérifiez le branchement USB."
+    from services.mstp_passerelle import port_occupe
+    if port_occupe(device):
+        return False, (f"{device} est utilisé par la passerelle MS/TP (mstp_passerelle) : "
+                       "ses équipements se lisent dans l'onglet BACnet/IP.")
 
     try:
         baud = int(params.get("baud", DEFAULT_BAUD))

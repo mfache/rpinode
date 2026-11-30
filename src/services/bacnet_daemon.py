@@ -20,6 +20,11 @@ from bacpypes3.argparse import SimpleArgumentParser
 from bacpypes3.pdu import Address
 from bacpypes3.apdu import ErrorRejectAbortNack
 
+try:  # lancé comme script (dossier services/ dans sys.path) ou importé par les tests
+    from mstp_passerelle import parse_route_env as parse_mstp_route
+except ImportError:
+    from services.mstp_passerelle import parse_route_env as parse_mstp_route
+
 logger = logging.getLogger(__name__)
 
 MQTT_BROKER = "127.0.0.1"
@@ -104,6 +109,20 @@ class BacnetMqttDaemon:
         
         self.app = Application.from_args(args)
         logger.info(f"Démon BACnet démarré sur {cidr} (instance {args.instance})")
+
+        # Passerelle MS/TP (services/mstp_passerelle.py) : routeur joignable sur la boucle
+        # locale ; sans cette route statique, aucun Who-Is-Router ne le trouverait (il
+        # n'écoute pas sur le LAN).
+        self.mstp_network = None
+        route = parse_mstp_route(os.environ.get("RPINODE_MSTP_ROUTE", ""))
+        if route:
+            router_addr, network = route
+            try:
+                await self.app.nsap.update_router_references(None, Address(router_addr), [network])
+                self.mstp_network = network
+                logger.info(f"Route vers le réseau MS/TP {network} par la passerelle {router_addr}")
+            except Exception as e:
+                logger.error(f"Route MS/TP {network} par {router_addr} impossible : {e}")
 
         # Hook pour écouter les I-Am passifs
         self.app.i_am = self.on_i_am_received
@@ -375,6 +394,14 @@ class BacnetMqttDaemon:
                 self.on_i_am_received(self.app, iam)
         except (Exception, ErrorRejectAbortNack) as e:
             logger.error(f"Erreur Who-Is: {e}")
+        if self.mstp_network:
+            # Diffusion sur le bus MS/TP derrière la passerelle (« réseau:* »)
+            try:
+                iam_list = await self.app.who_is(low, high, Address(f"{self.mstp_network}:*"), timeout=4)
+                for iam in iam_list:
+                    self.on_i_am_received(self.app, iam)
+            except (Exception, ErrorRejectAbortNack) as e:
+                logger.error(f"Erreur Who-Is MS/TP (réseau {self.mstp_network}): {e}")
 
     async def process_reads(self, job_id, points):
         """Lit une liste de points. Envoyer des dizaines de lectures BACnet en même temps

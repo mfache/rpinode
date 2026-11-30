@@ -142,7 +142,9 @@ def main():
         try:
             # Lancer le démon comme un sous-processus continu
             from core.config import lan_interface
-            env = dict(os.environ, RPINODE_LAN_IFACE=lan_interface())
+            from services.mstp_passerelle import config_passerelle, route_env
+            env = dict(os.environ, RPINODE_LAN_IFACE=lan_interface(),
+                       RPINODE_MSTP_ROUTE=route_env(config_passerelle()))
             proc = subprocess.Popen([bacnet_python, daemon_path], env=env)
 
             def cleanup():
@@ -160,6 +162,12 @@ def main():
 
     bacnet_thread = threading.Thread(target=run_bacnet_daemon, daemon=True)
     bacnet_thread.start()
+
+    # Passerelle BACnet MS/TP -> IP (si "mstp_passerelle" est configurée)
+    from services.mstp_passerelle import config_passerelle, run_passerelle
+    passerelle_cfg = config_passerelle()
+    if passerelle_cfg:
+        threading.Thread(target=run_passerelle, args=(passerelle_cfg,), daemon=True).start()
 
     start_server()
 

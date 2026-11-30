@@ -26,6 +26,7 @@
 #
 # Usage : sudo bash build_mstp.sh
 # Resultat : /opt/rpinode-bacnet/mstp/bin/bacwi (Who-Is / decouverte MS/TP)
+#            /opt/rpinode-bacnet/mstp/bin/router-mstp (passerelle MS/TP <-> BACnet/IP)
 set -e
 
 SRC_DIR="/opt/rpinode-bacnet/bacnet-stack-src"
@@ -61,9 +62,12 @@ git -C "$SRC_DIR" apply --verbose "$PATCH_FILE"
 
 cd "$SRC_DIR"
 make BACDL=mstp whois
+# Passerelle MS/TP <-> BACnet/IP (services/mstp_passerelle.py) : bâtit ses deux liaisons
+make router-mstp
 
 mkdir -p "$OUT_DIR"
 cp bin/bacwi "$OUT_DIR/bacwi"
-chmod 755 "$OUT_DIR/bacwi"
+cp bin/router-mstp "$OUT_DIR/router-mstp"
+chmod 755 "$OUT_DIR/bacwi" "$OUT_DIR/router-mstp"
 
-echo "OK : $OUT_DIR/bacwi (patch applique : Npoll configurable + I-Am temps reel)"
+echo "OK : $OUT_DIR/bacwi (patch applique : Npoll configurable + I-Am temps reel) et $OUT_DIR/router-mstp"

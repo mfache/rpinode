@@ -2094,6 +2094,8 @@ class WebAdminHandler(BaseHTTPRequestHandler):
                         options_html += f"<option value='{row['last_ip']}'>{row['bacnet_name'] or 'Automate BACnet'} (Inst: {row['bacnet_instance']})</option>"
         except Exception:
             pass
+        from services.mstp_passerelle import options_datalist_html
+        options_html += options_datalist_html()
 
         tab_ip_active = "active" if active_tab != "mstp" else ""
         tab_mstp_active = "active" if active_tab == "mstp" else ""

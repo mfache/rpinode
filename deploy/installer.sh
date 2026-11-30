@@ -42,7 +42,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq git mosquitto mosquitto-clients nginx nftables ser2net \
     python3-paho-mqtt python3-requests python3-serial python3-venv sqlite3 \
-    ethtool fping curl rsync bluez-tools modemmanager usb-modeswitch >/dev/null
+    ethtool fping curl rsync bluez-tools modemmanager usb-modeswitch build-essential >/dev/null
 
 etape "Compte $USER_APP (comme sur rpi01 : sudo sans mot de passe, SSH par clé)"
 if ! id "$USER_APP" >/dev/null 2>&1; then
@@ -109,6 +109,9 @@ if [ ! -x "$VENV_BACNET/bin/python" ]; then
     python3 -m venv "$VENV_BACNET"
 fi
 "$VENV_BACNET/bin/pip" install -q --disable-pip-version-check bacpypes3==0.0.106 bacpypes==0.19.0 ifaddr==0.2.0
+
+etape "Outils BACnet MS/TP (bacnet-stack : découverte bacwi + passerelle router-mstp)"
+bash "$REPO/drivers/mstp/build_mstp.sh" >/dev/null
 
 etape "Scripts et services systemd"
 install -m 755 "$SYS"/bin/* /usr/local/bin/
