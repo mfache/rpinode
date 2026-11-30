@@ -19,6 +19,7 @@ from bacpypes3.app import Application
 from bacpypes3.argparse import SimpleArgumentParser
 from bacpypes3.pdu import Address
 from bacpypes3.apdu import ErrorRejectAbortNack
+from bacpypes3.basetypes import ErrorType
 
 try:  # lancé comme script (dossier services/ dans sys.path) ou importé par les tests
     from mstp_passerelle import parse_route_env as parse_mstp_route
@@ -230,11 +231,22 @@ class BacnetMqttDaemon:
             
         self.mqtt_client.publish(f"rpinode/bacnet/res/probe/{job_id}", json.dumps(info))
 
+    # Lectures groupées (ReadPropertyMultiple) : indispensables sur MS/TP derrière la
+    # passerelle (75 ms par lecture simple, une carte pCOnet de 670 objets = 1 400
+    # lectures) ; les équipements sans segmentation refusent les grosses réponses, d'où
+    # des lots modestes qui rétrécissent d'eux-mêmes en cas de refus.
+    RPM_OBJECT_LIST_BATCH = 40
+    RPM_OBJECTS_BATCH = 10
+
+    async def _rpm(self, ip, spec, timeout=5.0):
+        return await asyncio.wait_for(self.app.read_property_multiple(Address(ip), spec), timeout=timeout)
+
     async def _read_object_list(self, ip, device_instance, max_objs=400):
         """
         Lit la liste complète des identifiants d'objets d'un device. Tente d'abord une
-        lecture globale de object-list, puis se replie sur une lecture index par index
-        si l'équipement ne supporte pas la lecture groupée (fréquent sur les petits automates).
+        lecture globale de object-list, puis se replie sur une lecture des index par lots
+        (ReadPropertyMultiple), et enfin index par index (limité à max_objs) si
+        l'équipement ne connaît pas la lecture groupée (fréquent sur les petits automates).
         """
         objid = f"device:{device_instance}"
         try:
@@ -244,27 +256,92 @@ class BacnetMqttDaemon:
             )
             return obj_list_raw
         except (Exception, ErrorRejectAbortNack) as e:
-            logger.warning(f"Echec lecture globale object-list (timeout/invalid), tentative index par index: {e}")
+            logger.warning(f"Echec lecture globale object-list (timeout/invalid), lecture par index: {e}")
             try:
                 length_raw = await asyncio.wait_for(
                     self.app.read_property(Address(ip), objid, "object-list", array_index=0),
                     timeout=5.0
                 )
-                length = int(length_raw)
-                obj_list = []
-                # Limiter pour ne pas bloquer trop longtemps si l'équipement est énorme
-                for i in range(1, min(length, max_objs) + 1):
-                    try:
-                        obj = await asyncio.wait_for(
-                            self.app.read_property(Address(ip), objid, "object-list", array_index=i),
-                            timeout=2.0
-                        )
-                        obj_list.append(obj)
-                    except (Exception, ErrorRejectAbortNack):
-                        pass
-                return obj_list
+                return await self._read_object_list_indexed(ip, objid, int(length_raw), max_objs)
             except (Exception, ErrorRejectAbortNack) as ex2:
                 raise Exception(f"Echec lecture index par index: {ex2}")
+
+    async def _read_object_list_indexed(self, ip, objid, length, max_objs):
+        obj_list = []
+        batch = self.RPM_OBJECT_LIST_BATCH
+        i = 1
+        while i <= length:
+            if batch:
+                fin = min(length, i + batch - 1)
+                try:
+                    res = await self._rpm(ip, [objid, [f"object-list[{k}]" for k in range(i, fin + 1)]])
+                    obj_list.extend(v for (_o, _p, _idx, v) in res if not isinstance(v, ErrorType))
+                    i = fin + 1
+                    continue
+                except (Exception, ErrorRejectAbortNack) as e:
+                    batch //= 2
+                    if not batch:
+                        logger.info(f"object-list par lots refusée ({e}) : lecture index par index")
+                    continue
+            # Repli sans lecture groupée : limité pour ne pas bloquer trop longtemps
+            if i > max_objs:
+                break
+            try:
+                obj_list.append(await asyncio.wait_for(
+                    self.app.read_property(Address(ip), objid, "object-list", array_index=i),
+                    timeout=2.0
+                ))
+            except (Exception, ErrorRejectAbortNack):
+                pass
+            i += 1
+        return obj_list
+
+    async def _read_name_value(self, ip, obj_str):
+        try:
+            name = str(await asyncio.wait_for(
+                self.app.read_property(Address(ip), obj_str, "object-name"), timeout=2.0))
+        except (Exception, ErrorRejectAbortNack):
+            name = "Inconnu"
+        try:
+            val = str(await asyncio.wait_for(
+                self.app.read_property(Address(ip), obj_str, "present-value"), timeout=2.0))
+        except (Exception, ErrorRejectAbortNack):
+            val = None
+        return name, val
+
+    async def _read_names_values(self, ip, obj_strs):
+        """{"analog-value:1": (nom, valeur)} par lots ReadPropertyMultiple, repli objet par objet."""
+        out = {}
+        batch = self.RPM_OBJECTS_BATCH
+        i = 0
+        while i < len(obj_strs):
+            if batch:
+                chunk = obj_strs[i:i + batch]
+                spec = []
+                for o in chunk:
+                    spec += [o, ["object-name", "present-value"]]
+                try:
+                    res = await self._rpm(ip, spec)
+                except (Exception, ErrorRejectAbortNack) as e:
+                    batch //= 2
+                    if not batch:
+                        logger.info(f"Lecture groupée refusée ({e}) : lecture objet par objet")
+                    continue
+                vals = {}
+                for (oid, prop, _idx, v) in res:
+                    if not isinstance(v, ErrorType):
+                        vals.setdefault(f"{oid[0]}:{oid[1]}", {})[str(prop)] = v
+                for o in chunk:
+                    d = vals.get(o, {})
+                    name = d.get("object-name")
+                    val = d.get("present-value")
+                    out[o] = (str(name) if name is not None else "Inconnu",
+                              str(val) if val is not None else None)
+                i += len(chunk)
+                continue
+            out[obj_strs[i]] = await self._read_name_value(ip, obj_strs[i])
+            i += 1
+        return out
 
     async def process_discover(self, job_id, ip, device_instance):
         """Lit la propriété object-list du device et récupère le nom de chaque objet."""
@@ -275,32 +352,11 @@ class BacnetMqttDaemon:
             if not obj_list:
                 raise Exception("object-list vide ou illisible")
 
-            # 2. Lire object-name et present-value pour chaque objet
-            for obj in obj_list:
-                obj_type_str = obj[0]
-                obj_inst = obj[1]
-                obj_str = f"{obj_type_str}:{obj_inst}"
-                
-                # Nom
-                try:
-                    name_raw = await asyncio.wait_for(
-                        self.app.read_property(Address(ip), obj_str, "object-name"),
-                        timeout=2.0
-                    )
-                    name = str(name_raw)
-                except (Exception, ErrorRejectAbortNack):
-                    name = "Inconnu"
-                    
-                # Valeur
-                try:
-                    val_raw = await asyncio.wait_for(
-                        self.app.read_property(Address(ip), obj_str, "present-value"),
-                        timeout=2.0
-                    )
-                    val = str(val_raw)
-                except (Exception, ErrorRejectAbortNack):
-                    val = None
-                    
+            # 2. Lire object-name et present-value de chaque objet
+            obj_strs = [f"{obj[0]}:{obj[1]}" for obj in obj_list]
+            names_values = await self._read_names_values(ip, obj_strs)
+            for obj_str in obj_strs:
+                name, val = names_values.get(obj_str, ("Inconnu", None))
                 results.append({
                     "object_id": obj_str,
                     "name": name,

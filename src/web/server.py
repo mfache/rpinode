@@ -2277,7 +2277,9 @@ class WebAdminHandler(BaseHTTPRequestHandler):
             })
 
             try:
-                result = res_queue.get(timeout=15.0)
+                # 45 s : un équipement MS/TP derrière la passerelle (série 38400 bauds) est
+                # bien plus lent qu'un automate IP, même en lectures groupées.
+                result = res_queue.get(timeout=45.0)
                 if result.get("status") == "ok" and result.get("objects"):
                     try:
                         from services.bacnet_catalog import upsert_device_points
