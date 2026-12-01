@@ -521,7 +521,12 @@ class WebAdminHandler(BaseHTTPRequestHandler):
         points = get_dashboard_points(site_id) if site_id else []
         bacnet_points = get_bacnet_dashboard_points(site_id) if site_id else []
 
-        rows = ""
+        # Une ligne par point, regroupées par appareil (un onglet par appareil).
+        groups = {}
+
+        def add_row(device, row):
+            groups.setdefault(device or "Appareil", []).append(row)
+
         for p in points:
             pid = int(p["id"])
             unit = p.get("unit") or ""
@@ -541,11 +546,11 @@ class WebAdminHandler(BaseHTTPRequestHandler):
                          f"placeholder='Valeur' onkeydown=\"if(event.key==='Enter')writeDashboardPoint({pid})\">"
                          f"<button id='dash-btn-{pid}' class='btn-primary btn-sm' onclick='writeDashboardPoint({pid})'>Écrire</button>")
 
-            rows += (f"<tr id='dash-row-{pid}' data-name='{escape(p['name'])}' data-device='{escape(p['device_name'])}' data-unit='{escape(unit)}'>"
-                     f"<td><strong>{escape(p['device_name'])}</strong></td>"
-                     f"<td>{escape(p['name'])}<br><small class='dash-reg'>FC{int(p['function']):02d} @{int(p['reg'])}</small></td>"
-                     f"<td><b class='live-val badge-gray' id='val-{pid}'>{escape(value)}</b></td>"
-                     f"<td><div class='dash-write'>{field}</div></td></tr>")
+            add_row(p["device_name"],
+                    f"<tr id='dash-row-{pid}' data-name='{escape(p['name'])}' data-device='{escape(p['device_name'])}' data-unit='{escape(unit)}'>"
+                    f"<td>{escape(p['name'])}<br><small class='dash-reg'>FC{int(p['function']):02d} @{int(p['reg'])}</small></td>"
+                    f"<td><b class='live-val badge-gray' id='val-{pid}'>{escape(value)}</b></td>"
+                    f"<td><div class='dash-write'>{field}</div></td></tr>")
 
         # Points BACnet : lecture seule, valeurs envoyées par leur propre flux SSE
         # (/api/bacnet/dashboard/stream) ; identifiants « bac- » pour ne pas
@@ -554,17 +559,32 @@ class WebAdminHandler(BaseHTTPRequestHandler):
             pid = int(p["id"])
             value = format_display(p["last_value"])
             label = p["name"] or p["object_id"]
-            rows += (f"<tr id='dash-row-bac-{pid}' data-name='{escape(label)}' data-device='{escape(p['device_name'])}'>"
-                     f"<td><strong>{escape(p['device_name'])}</strong></td>"
-                     f"<td>{escape(label)}<br><small class='dash-reg'>BACnet {escape(p['object_id'])}</small></td>"
-                     f"<td><b class='live-val badge-gray' id='val-bac-{pid}' data-bacnet-dash='{pid}'>{escape(value)}</b></td>"
-                     f"<td><div class='dash-write'><span class='dash-readonly'>lecture seule</span></div></td></tr>")
+            add_row(p["device_name"],
+                    f"<tr id='dash-row-bac-{pid}' data-name='{escape(label)}' data-device='{escape(p['device_name'])}'>"
+                    f"<td>{escape(label)}<br><small class='dash-reg'>BACnet {escape(p['object_id'])}</small></td>"
+                    f"<td><b class='live-val badge-gray' id='val-bac-{pid}' data-bacnet-dash='{pid}'>{escape(value)}</b></td>"
+                    f"<td><div class='dash-write'><span class='dash-readonly'>lecture seule</span></div></td></tr>")
 
-        if not rows:
-            rows = ("<tr><td colspan='4' class='dash-empty'>Aucun point choisi. Cochez « Accueil » sur la page "
-                    f"<a href='{base_url}/monitor/suivi'>Suivi des points</a>.</td></tr>")
+        if not groups:
+            body = ("<p class='dash-empty'>Aucun point choisi. Cochez « Accueil » sur la page "
+                    f"<a href='{base_url}/monitor/suivi'>Suivi des points</a>.</p>")
+            return render("dashboard_points.html", body=body, base_url=base_url)
 
-        return render("dashboard_points.html", rows=rows, base_url=base_url)
+        # Onglets dans l'ordre alphabétique des appareils ; le premier est
+        # affiché, le script du gabarit rouvre le dernier onglet choisi.
+        tabs, panels = "", ""
+        for i, device in enumerate(sorted(groups, key=str.casefold)):
+            active = " active" if i == 0 else ""
+            name = escape(device)
+            tabs += (f"<button type='button' class='dash-tab{active}' role='tab' data-tab='{i}' data-device='{name}' "
+                     f"aria-selected='{'true' if i == 0 else 'false'}' onclick='showDashboardTab({i})'>"
+                     f"{name} <span class='dash-tab-count'>{len(groups[device])}</span></button>")
+            panels += (f"<div class='dash-panel table-responsive' role='tabpanel' data-panel='{i}'{'' if i == 0 else ' hidden'}>"
+                       f"<table class='data-table dash-points-table'><thead><tr><th>Point</th><th>Valeur</th><th>Modifier</th></tr></thead>"
+                       f"<tbody>{''.join(groups[device])}</tbody></table></div>")
+
+        body = f"<div class='dash-tabs' role='tablist'>{tabs}</div>{panels}"
+        return render("dashboard_points.html", body=body, base_url=base_url)
 
     def serve_home(self):
         config = load_config()

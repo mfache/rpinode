@@ -3,21 +3,7 @@
         <h3>Points suivis</h3>
         <a href="${base_url}/monitor/suivi" class="btn-secondary btn-sm" title="Cocher « Accueil » sur les points à afficher (Modbus et BACnet)">Choisir les points</a>
     </div>
-    <div class="table-responsive">
-        <table class="data-table dash-points-table">
-            <thead>
-                <tr>
-                    <th>Appareil</th>
-                    <th>Point</th>
-                    <th>Valeur</th>
-                    <th>Modifier</th>
-                </tr>
-            </thead>
-            <tbody>
-                ${rows}
-            </tbody>
-        </table>
-    </div>
+    ${body}
 </div>
 
 <style>
@@ -29,6 +15,13 @@
 .dashboard-points .dash-input { width: 130px; flex: 0 0 130px; margin: 0; padding: 4px 6px; font-family: var(--font-mono); }
 .dash-readonly { color: var(--outline, #888); font-size: 0.85em; }
 .dash-empty { text-align: center; padding: 20px; color: var(--outline, #888); }
+.dash-tabs { display: flex; gap: 4px; flex-wrap: wrap; border-bottom: 1px solid var(--outline-variant, #3d494c); margin-bottom: 8px; }
+.dash-tab { background: none; border: none; border-bottom: 3px solid transparent; margin-bottom: -1px; padding: 8px 14px;
+    color: var(--outline, #888); font-weight: 600; cursor: pointer; font-family: var(--font-ui); font-size: 0.95rem; }
+.dash-tab:hover { color: var(--on-surface, #dee3e6); }
+.dash-tab.active { color: var(--primary, #4cd7f6); border-bottom-color: var(--primary, #4cd7f6); }
+.dash-tab-count { display: inline-block; min-width: 1.6em; padding: 0 6px; margin-left: 4px; border-radius: 10px;
+    background: var(--surface-container-high, #252b2d); color: var(--on-surface-variant, #bcc9cd); font-size: 0.8em; text-align: center; }
 .dashboard-points .badge-gray, .dashboard-points .badge-success, .dashboard-points .badge-error {
     padding: 4px 8px; border-radius: var(--radius); font-family: var(--font-mono); white-space: nowrap;
 }
@@ -42,6 +35,28 @@
 <script>
 (function () {
     const base = (window.CONFIG && window.CONFIG.baseUrl) || '';
+    const CLE_ONGLET = 'rpinode.accueil.onglet';
+
+    // Onglets par appareil : affiche le panneau demandé et retient l'appareil
+    // choisi (par son nom, les numéros changent quand on ajoute un appareil).
+    window.showDashboardTab = function (index) {
+        let choisi = null;
+        document.querySelectorAll('#widget-points .dash-tab').forEach((b) => {
+            const actif = b.dataset.tab === String(index);
+            b.classList.toggle('active', actif);
+            b.setAttribute('aria-selected', actif ? 'true' : 'false');
+            if (actif) choisi = b.dataset.device;
+        });
+        document.querySelectorAll('#widget-points .dash-panel').forEach((p) => {
+            p.hidden = p.dataset.panel !== String(index);
+        });
+        try { if (choisi !== null) localStorage.setItem(CLE_ONGLET, choisi); } catch (e) { /* stockage indisponible */ }
+    };
+    try {
+        const memo = localStorage.getItem(CLE_ONGLET);
+        const btn = memo && [...document.querySelectorAll('#widget-points .dash-tab')].find((b) => b.dataset.device === memo);
+        if (btn) window.showDashboardTab(btn.dataset.tab);
+    } catch (e) { /* stockage indisponible : premier onglet */ }
 
     // Écrit la valeur saisie dans le point, après confirmation. Le serveur
     // applique l'échelle, écrit (FC05/FC06), relit et renvoie la valeur relue.
