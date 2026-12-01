@@ -245,5 +245,83 @@ class TestVueParPiece(_BaseVues):
         self.assertIn("(?P&lt;piece&gt;", ctx["form_regex"])
 
 
+class TestVueSurPointsSuivis(_BaseVues):
+    """Source « suivi » : les points suivis du chantier, par leur libellé
+    (cas Johnson Controls : le nom de l'objet ne dit pas la pièce)."""
+
+    REGEX = r"^(?P<piece>.+?) · (?P<role>.+)$"
+
+    def setUp(self):
+        super().setUp()
+        from services import bacnet_mgr
+        tpl = bacnet_mgr.save_template("Locaux test", "JCI", [
+            {"obj": "analog-value:11", "name": "0.07 Cérémonie · T ambiance"},
+            {"obj": "analog-value:12", "name": "0.07 Cérémonie · Consigne"},
+            {"obj": "analog-value:21", "name": "0.25 · T ambiance"},
+            {"obj": "analog-value:22", "name": "0.25 · Consigne"},
+        ])
+        dev = bacnet_mgr.add_device_to_site(self.site, tpl, "NC001", 501, "10.103.40.7")
+        bacnet_mgr.save_device_points_selection(dev, self.site, [
+            {"object_id": "analog-value:11", "name": "0.07 Cérémonie · T ambiance", "is_monitored": True},
+            {"object_id": "analog-value:12", "name": "0.07 Cérémonie · Consigne", "is_monitored": True},
+            {"object_id": "analog-value:21", "name": "0.25 · T ambiance", "is_monitored": True},
+            {"object_id": "analog-value:22", "name": "0.25 · Consigne", "is_monitored": True},
+        ])
+        with get_db_connection() as conn:
+            # Point du même appareil plus suivi : hors des vues sur les points suivis.
+            conn.execute("UPDATE bacnet_points SET is_monitored = 0 WHERE object_id = 'analog-value:22'")
+            # Point suivi d'un autre chantier, même libellé : jamais repris.
+            conn.execute("INSERT INTO bacnet_points (site_id, network_address, device_instance, object_id, name) "
+                         "VALUES (?, '10.0.0.1', 9, 'analog-value:11', '0.07 Cérémonie · T ambiance')", (self.autre,))
+            conn.commit()
+
+    def test_source_par_defaut_et_inconnue(self):
+        vid = bv.enregistrer_vue(self.site, "Dico", "IFABEL03_*")
+        self.assertEqual(bv.source_de(bv.lire_vue(vid, self.site)), "dictionnaire")
+        with self.assertRaises(ValueError):
+            bv.enregistrer_vue(self.site, "X", "*", source="autre")
+
+    def test_motifs_sur_le_libelle_des_points_suivis(self):
+        vid = bv.enregistrer_vue(self.site, "Locaux", "* · *", source="suivi")
+        vue = bv.lire_vue(vid, self.site)
+        self.assertEqual(vue["source"], "suivi")
+        points = bv.points_de_la_vue(vue)
+        self.assertEqual(sorted((p["object_id"], p["object_name"], p["device_name"]) for p in points),
+                         [("analog-value:11", "0.07 Cérémonie · T ambiance", "NC001"),
+                          ("analog-value:12", "0.07 Cérémonie · Consigne", "NC001"),
+                          ("analog-value:21", "0.25 · T ambiance", "NC001")])
+        # Le dictionnaire du chantier n'est pas consulté (ses noms IFABEL ne collent pas).
+        self.assertEqual(bv.points_de_la_vue(dict(vue, patterns="IFABEL03_*")), [])
+
+    def test_vue_par_piece_sur_les_libelles(self):
+        vid = bv.enregistrer_vue(self.site, "Locaux", "* · *", source="suivi", regex=self.REGEX,
+                                 roles=[{"role": "T ambiance", "min": 17, "max": 25}, {"role": "Consigne"}])
+        vue = bv.lire_vue(vid, self.site)
+
+        def lecture(points, timeout):
+            self.assertTrue(all(p["address"] == "10.103.40.7" and p["device_id"] == 501 for p in points))
+            return {p["key"]: {"value": {"analog-value:11": "22", "analog-value:12": "21",
+                                         "analog-value:21": "16"}[p["object_id"]], "error": None} for p in points}
+        with patch("services.bacnet_mgr.read_bacnet_points_live_raw", side_effect=lecture):
+            res = bv.lire_vue_en_direct(vue)
+        lignes = {l["repere"]: l for l in res["lignes"]}
+        self.assertEqual(sorted(lignes), ["0.07 Cérémonie", "0.25"])
+        self.assertEqual(lignes["0.25"]["etat"], "hors_plage")     # 16 °C < 17
+        self.assertEqual({i: c["affichage"] for i, c in lignes["0.07 Cérémonie"]["cellules"].items()},
+                         {0: "22", 1: "21"})
+        self.assertEqual(res["non_reconnus"], [])
+
+    def test_apercu_et_formulaire(self):
+        res = bv.apercu(self.site, "* · *", self.REGEX, source="suivi")
+        self.assertEqual((res["total"], res["reconnus"], res["pieces"]), (3, 3, 2))
+        self.assertEqual(bv.apercu(self.site, "* · *", self.REGEX)["total"], 0)   # dictionnaire
+        vid = bv.enregistrer_vue(self.site, "Locaux", "* · *", source="suivi")
+        ctx = bv.contexte_page(self.site, view_id=vid)
+        self.assertIn('<option value="suivi" selected>', ctx["form_sources_html"])
+        self.assertEqual(ctx["source_affichee"], "Points suivis (libellé)")
+        ctx = bv.contexte_page(self.site, motif="IFABEL*")       # nouvelle vue : dictionnaire
+        self.assertIn('<option value="dictionnaire" selected>', ctx["form_sources_html"])
+
+
 if __name__ == "__main__":
     unittest.main()

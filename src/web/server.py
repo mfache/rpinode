@@ -2032,7 +2032,8 @@ class WebAdminHandler(BaseHTTPRequestHandler):
             view_id = enregistrer_vue(site_id, data.get("name"), data.get("patterns") or "",
                                       data.get("range_min"), data.get("range_max"),
                                       view_id=int(data["view_id"]) if data.get("view_id") else None,
-                                      roles=data.get("roles") or [], regex=data.get("name_regex"))
+                                      roles=data.get("roles") or [], regex=data.get("name_regex"),
+                                      source=data.get("source"))
             self.send_json({"status": "ok", "id": view_id})
         except ValueError as e:
             self.send_json({"status": "error", "message": str(e)})
@@ -2044,7 +2045,7 @@ class WebAdminHandler(BaseHTTPRequestHandler):
         try:
             data = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))) or b"{}")
             res = apercu(get_current_site_id(), data.get("patterns") or "", data.get("name_regex"),
-                         data.get("roles") or [])
+                         data.get("roles") or [], source=data.get("source"))
             self.send_json({"status": "ok", "html": rendre_apercu(res)})
         except ValueError as e:
             self.send_json({"status": "error", "message": str(e)})

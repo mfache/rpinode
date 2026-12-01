@@ -262,7 +262,8 @@ CREATE TABLE IF NOT EXISTS bacnet_points_catalog (
 );
 
 -- Vues de points BACnet (services/bacnet_vues.py) : motifs avec jokers sur le
--- dictionnaire du chantier (un par ligne), lus en direct, plage normale facultative.
+-- dictionnaire du chantier ou sur le libellé des points suivis (un par ligne),
+-- lus en direct, plage normale facultative.
 CREATE TABLE IF NOT EXISTS bacnet_views (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     site_id INTEGER NOT NULL,
@@ -272,6 +273,7 @@ CREATE TABLE IF NOT EXISTS bacnet_views (
     range_max REAL,
     name_regex TEXT,                    -- découpage du nom : groupes (?P<piece>…) et (?P<role>…)
     roles_json TEXT,                    -- vue par pièce : [{role, libelle, min, max}], NULL = un point par ligne
+    source TEXT DEFAULT 'dictionnaire', -- 'dictionnaire' (noms des objets) ou 'suivi' (libellés des points suivis)
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (site_id) REFERENCES sites(id) ON DELETE CASCADE

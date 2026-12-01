@@ -29,7 +29,12 @@
                     <input type="text" name="range_max" id="vue-max" value="${form_max}" placeholder="facultatif" inputmode="decimal">
                 </label>
             </div>
-            <label class="vue-motifs">Motifs (un par ligne, jokers <code>*</code> et <code>?</code>, sur le nom des points du dictionnaire)
+            <label class="vue-motifs">Source des points
+                <select name="source" id="vue-source">${form_sources_html}</select>
+            </label>
+            <p class="hint">Dictionnaire : tous les objets des régulateurs, par leur nom. Points suivis : les points suivis du chantier,
+            par leur libellé (celui du modèle de l'appareil), quand le nom des objets ne dit pas la pièce.</p>
+            <label class="vue-motifs">Motifs (un par ligne, jokers <code>*</code> et <code>?</code>, sur le nom ou le libellé selon la source)
                 <textarea name="patterns" id="vue-motifs" rows="3" placeholder="IFABEL*_*_TmpAmb" required>${form_motifs}</textarea>
             </label>
             <p class="hint">Un même motif peut viser plusieurs régulateurs ; un point visé par deux motifs n'apparaît qu'une fois.</p>
@@ -39,7 +44,7 @@
             <p class="hint">Les motifs choisissent les points ; la regex découpe leur nom : <code>piece</code> donne le repère,
             <code>role</code> le rôle d'une vue par pièce. Sans regex, le repère est deviné (mots communs retirés).</p>
             <div class="vue-apercu">
-                <div class="vue-apercu-titre">Aperçu du découpage <span class="hint">(noms du dictionnaire, mis à jour pendant la saisie, aucune valeur lue)</span></div>
+                <div class="vue-apercu-titre">Aperçu du découpage <span class="hint">(noms ou libellés selon la source, mis à jour pendant la saisie, aucune valeur lue)</span></div>
                 <div id="vue-apercu">—</div>
             </div>
             <fieldset class="vue-roles">
@@ -87,7 +92,7 @@
                 </tbody>
             </table>
         </div>
-        <p class="hint">Motifs : ${motifs_affiches} · découpage : ${regex_affichee} · plage normale : ${plage_affichee} · relecture toutes les ${periode} s tant que la page est ouverte.</p>
+        <p class="hint">Source : ${source_affichee} · motifs : ${motifs_affiches} · découpage : ${regex_affichee} · plage normale : ${plage_affichee} · relecture toutes les ${periode} s tant que la page est ouverte.</p>
     </div>
 
     <div class="card" style="display: ${vide_display};">
@@ -154,6 +159,7 @@ function afficherFormulaire(nouvelle) {
         document.getElementById('vue-max').value = '';
         document.getElementById('vue-motifs').value = '';
         document.getElementById('vue-regex').value = '';
+        document.getElementById('vue-source').value = 'dictionnaire';
         document.getElementById('vue-roles').innerHTML = '';
         ajouterRole();
     }
@@ -200,6 +206,7 @@ function majApercu() {
             body: JSON.stringify({
                 patterns: document.getElementById('vue-motifs').value,
                 name_regex: document.getElementById('vue-regex').value,
+                source: document.getElementById('vue-source').value,
                 roles: rolesSaisis()
             })
         });
@@ -208,6 +215,7 @@ function majApercu() {
     }, 350);
 }
 document.getElementById('form-vue').addEventListener('input', majApercu);
+document.getElementById('vue-source').addEventListener('change', majApercu);
 document.getElementById('vue-apercu').addEventListener('click', (e) => {
     const b = e.target.closest('[data-role-ajout]');
     if (b && !b.classList.contains('apercu-role-pris')) ajouterRole(b.dataset.roleAjout);

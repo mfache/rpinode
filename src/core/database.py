@@ -198,6 +198,8 @@ def init_db():
             for col in ("roles_json", "name_regex"):
                 if vcols and col not in vcols:
                     cursor.execute(f"ALTER TABLE bacnet_views ADD COLUMN {col} TEXT")
+            if vcols and "source" not in vcols:
+                cursor.execute("ALTER TABLE bacnet_views ADD COLUMN source TEXT DEFAULT 'dictionnaire'")
             conn.commit()
         except Exception as e:
             logger.warning(f"Erreur lors de la migration des colonnes bacnet_views : {e}")

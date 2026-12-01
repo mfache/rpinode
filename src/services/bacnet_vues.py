@@ -16,6 +16,12 @@ Sans regex, le repère d'un point est deviné (mots communs retirés).
 
 Vue par pièce : des rôles (valeurs du groupe `role`, avec libellé et plage
 normale) ; le tableau montre une ligne par pièce, une colonne par rôle.
+
+Source des points : le dictionnaire (nom des objets, tel que le régulateur le
+donne) ou les points suivis du chantier (leur libellé, celui du modèle de
+l'appareil). Avec les points suivis, motifs et regex portent sur le libellé,
+et c'est lui qui est affiché : utile quand le nom des objets ne dit pas la
+pièce (régulateurs Johnson Controls : NC001/FC-1.001AATC011.ZN-T).
 """
 import json
 import math
@@ -41,6 +47,13 @@ ETATS = {
     "ok": ("OK", "badge-ok"),
 }
 ORDRE_ETATS = list(ETATS)
+
+#: Où une vue prend ses points : valeur enregistrée -> libellé du formulaire.
+SOURCES = {
+    "dictionnaire": "Dictionnaire (nom des objets)",
+    "suivi": "Points suivis (libellé)",
+}
+SOURCE_PAR_DEFAUT = "dictionnaire"
 
 #: Séparateurs de mots pour deviner un repère sans regex : tout ce qui n'est
 #: ni lettre ni chiffre (_ ' . - espace…), selon la convention de la station.
@@ -75,6 +88,12 @@ def lire_vue(view_id, site_id):
         return _depuis_ligne(conn.execute(
             "SELECT * FROM bacnet_views WHERE id = ? AND site_id = ?", (view_id, site_id)
         ).fetchone())
+
+
+def source_de(vue):
+    """Source des points d'une vue (dictionnaire par défaut)."""
+    source = (vue or {}).get("source") or SOURCE_PAR_DEFAUT
+    return source if source in SOURCES else SOURCE_PAR_DEFAUT
 
 
 def motifs_de(vue):
@@ -121,8 +140,9 @@ def normaliser_roles(roles):
 
 
 def enregistrer_vue(site_id, nom, motifs, plage_min=None, plage_max=None, view_id=None,
-                    roles=None, regex=None):
-    """Crée ou modifie une vue ; renvoie son id. Lève ValueError si incomplète."""
+                    roles=None, regex=None, source=None):
+    """Crée ou modifie une vue ; renvoie son id. Lève ValueError si incomplète.
+    `source` : "dictionnaire" (défaut) ou "suivi" (libellés des points suivis)."""
     nom = (nom or "").strip()
     if isinstance(motifs, str):
         motifs = motifs.splitlines()
@@ -134,6 +154,9 @@ def enregistrer_vue(site_id, nom, motifs, plage_min=None, plage_max=None, view_i
     pmin, pmax = _nombre_ou_none(plage_min), _nombre_ou_none(plage_max)
     if pmin is not None and pmax is not None and pmin > pmax:
         raise ValueError("Plage normale : le minimum dépasse le maximum")
+    source = (source or SOURCE_PAR_DEFAUT).strip()
+    if source not in SOURCES:
+        raise ValueError(f"Source inconnue : {source}")
     rx = compiler_regex(regex)
     roles = normaliser_roles(roles)
     groupes = set(rx.groupindex) if rx else set()
@@ -142,20 +165,20 @@ def enregistrer_vue(site_id, nom, motifs, plage_min=None, plage_max=None, view_i
     if rx and "piece" not in groupes:
         raise ValueError("La regex doit avoir un groupe (?P<piece>…)")
     valeurs = (nom, "\n".join(motifs), pmin, pmax,
-               json.dumps(roles, ensure_ascii=False) if roles else None, rx.pattern if rx else None)
+               json.dumps(roles, ensure_ascii=False) if roles else None, rx.pattern if rx else None, source)
     with get_db_connection() as conn:
         if view_id:
             cur = conn.execute(
                 """UPDATE bacnet_views SET name = ?, patterns = ?, range_min = ?, range_max = ?,
-                   roles_json = ?, name_regex = ?, updated_at = CURRENT_TIMESTAMP
+                   roles_json = ?, name_regex = ?, source = ?, updated_at = CURRENT_TIMESTAMP
                    WHERE id = ? AND site_id = ?""",
                 valeurs + (view_id, site_id))
             if cur.rowcount == 0:
                 raise ValueError("Vue introuvable sur ce chantier")
         else:
             cur = conn.execute(
-                "INSERT INTO bacnet_views (site_id, name, patterns, range_min, range_max, roles_json, name_regex) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)", (site_id,) + valeurs)
+                "INSERT INTO bacnet_views (site_id, name, patterns, range_min, range_max, roles_json, name_regex, source) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (site_id,) + valeurs)
             view_id = cur.lastrowid
         conn.commit()
     return int(view_id)
@@ -221,15 +244,36 @@ def proposer_vue_piece(noms):
 # Lecture et classement
 # ---------------------------------------------------------------------------
 
+def _points_suivis(motif, site_id):
+    """Points suivis du chantier dont le libellé correspond au motif (GLOB,
+    comme la recherche du dictionnaire), au format des points du dictionnaire :
+    object_name porte le libellé (l'objet BACnet s'il n'en a pas)."""
+    from services.bacnet_mgr import get_site_bacnet_points
+
+    with get_db_connection() as conn:
+        ids = {r["id"] for r in conn.execute(
+            "SELECT id FROM bacnet_points WHERE site_id = ? AND is_monitored = 1 "
+            "AND COALESCE(NULLIF(name, ''), object_id) GLOB ?", (site_id, motif)).fetchall()}
+    if not ids:
+        return []
+    return [{"network_address": p["network_address"], "device_instance": p["device_instance"],
+             "object_id": p["object_id"], "object_name": p.get("name") or p["object_id"],
+             "device_name": p.get("device_name") or ""}
+            for p in get_site_bacnet_points(site_id, only_monitored=True) if p["id"] in ids]
+
+
 def points_de_la_vue(vue):
-    """Points du dictionnaire correspondant aux motifs de la vue, sans doublon
-    (un point visé par deux motifs n'apparaît qu'une fois). Renvoie
-    (points, tronque) ; tronque est vrai au-delà de MAX_POINTS."""
+    """Points correspondant aux motifs de la vue, pris dans le dictionnaire ou
+    dans les points suivis selon sa source, sans doublon (un point visé par
+    deux motifs n'apparaît qu'une fois)."""
     from services.bacnet_catalog import search_points
 
+    suivi = source_de(vue) == "suivi"
     vus, points = set(), []
     for motif in motifs_de(vue):
-        for p in search_points(motif, site_id=vue["site_id"], limit=MAX_POINTS * 5):
+        trouves = (_points_suivis(motif, vue["site_id"]) if suivi
+                   else search_points(motif, site_id=vue["site_id"], limit=MAX_POINTS * 5))
+        for p in trouves:
             cle = (p["device_instance"], p["object_id"])
             if cle in vus:
                 continue
@@ -536,6 +580,13 @@ def contexte_forcage(vue):
     }
 
 
+def rendre_options_source(vue):
+    """<option> du choix de la source, celle de la vue sélectionnée."""
+    choisie = source_de(vue)
+    return "".join(f'<option value="{v}"{" selected" if v == choisie else ""}>{escape(t)}</option>'
+                   for v, t in SOURCES.items())
+
+
 def contexte_page(site_id, view_id=None, motif=None, noms=None):
     """Variables du gabarit bacnet_vues.html. `motif` (recherche par jokers)
     ouvre une nouvelle vue par point pré-remplie ; `noms` (points d'une pièce
@@ -558,6 +609,7 @@ def contexte_page(site_id, view_id=None, motif=None, noms=None):
         "periode": str(PERIODE_LECTURE),
         "entete_html": rendre_entete(vue),
         "motifs_affiches": ", ".join(f"<code>{escape(m)}</code>" for m in motifs_de(vue)) if vue else "",
+        "source_affichee": escape(SOURCES[source_de(vue)]) if vue else "",
         "regex_affichee": f"<code>{escape(vue['name_regex'])}</code>" if vue and vue.get("name_regex") else "—",
         "plage_affichee": "—",
         "roles_vides_html": rendre_lignes_roles([]),
@@ -568,7 +620,7 @@ def contexte_page(site_id, view_id=None, motif=None, noms=None):
     elif vue and (vue.get("range_min") is not None or vue.get("range_max") is not None):
         ctx["plage_affichee"] = escape(f'{_fmt_nombre(vue.get("range_min")) or "…"} à {_fmt_nombre(vue.get("range_max")) or "…"}')
     vide = dict(form_id="", form_nom="", form_min="", form_max="", form_motifs="", form_regex="",
-                roles_html=rendre_lignes_roles([]))
+                roles_html=rendre_lignes_roles([]), form_sources_html=rendre_options_source(None))
     if noms:
         motif_piece, regex, roles = proposer_vue_piece(noms)
         ctx.update(vide, form_display="block", form_titre="Nouvelle vue par pièce",
@@ -580,7 +632,7 @@ def contexte_page(site_id, view_id=None, motif=None, noms=None):
                    form_id=str(vue["id"]), form_nom=escape(vue["name"]),
                    form_min=_fmt_nombre(vue.get("range_min")), form_max=_fmt_nombre(vue.get("range_max")),
                    form_motifs=escape("\n".join(motifs_de(vue))), form_regex=escape(vue.get("name_regex") or ""),
-                   roles_html=rendre_lignes_roles(vue["roles"]))
+                   roles_html=rendre_lignes_roles(vue["roles"]), form_sources_html=rendre_options_source(vue))
     else:
         ctx.update(vide, form_display="none", form_titre="Nouvelle vue")
     return ctx
@@ -594,10 +646,10 @@ def contexte_page(site_id, view_id=None, motif=None, noms=None):
 MAX_APERCU = 60
 
 
-def apercu(site_id, motifs, regex_texte, roles=None):
-    """Découpage des noms des points visés par les motifs, sans lecture des
-    valeurs (dictionnaire seulement) : sert à écrire la regex en voyant les
-    noms. Renvoie {total, reconnus, pieces, roles_trouves, lignes, erreur}."""
+def apercu(site_id, motifs, regex_texte, roles=None, source=None):
+    """Découpage des noms (ou libellés, source « suivi ») des points visés par
+    les motifs, sans lecture des valeurs : sert à écrire la regex en voyant
+    les noms. Renvoie {total, reconnus, pieces, roles_trouves, lignes, erreur}."""
     if isinstance(motifs, str):
         motifs = motifs.splitlines()
     motifs = [m.strip() for m in motifs if m and m.strip()]
@@ -614,7 +666,7 @@ def apercu(site_id, motifs, regex_texte, roles=None):
         res["erreur"] = "La regex doit avoir un groupe (?P<piece>…)."
     res["regex"] = bool(rx)
     roles_vue = {(r.get("role") or "").strip() for r in (roles or [])} - {""}
-    points = points_de_la_vue({"site_id": site_id, "patterns": "\n".join(motifs)})
+    points = points_de_la_vue({"site_id": site_id, "patterns": "\n".join(motifs), "source": source})
     res["total"] = len(points)
     pieces, lignes = set(), []
     for p in points:
