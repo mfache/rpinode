@@ -323,5 +323,58 @@ class TestVueSurPointsSuivis(_BaseVues):
         self.assertIn('<option value="dictionnaire" selected>', ctx["form_sources_html"])
 
 
+class TestForcagesHorsRpinode(TestVueSurPointsSuivis):
+    """Priorité active lue avec la valeur : un forçage posé ailleurs (Metasys,
+    priorité 8) est signalé ; un programme (16) ou un minimum on/off (6) non."""
+
+    def _lire(self, vue, priorites, forcages=None):
+        valeurs = {"analog-value:11": "22", "analog-value:12": "21", "analog-value:21": "19"}
+
+        def lecture(points, timeout):
+            self.assertTrue(all(p.get("priority") for p in points))   # demandée pour chaque point
+            out = {}
+            for p in points:
+                out[p["key"]] = {"value": valeurs[p["object_id"]], "error": None}
+                if p["object_id"] in priorites:
+                    out[p["key"]]["priorite"] = priorites[p["object_id"]]
+            return out
+        with patch("services.bacnet_mgr.read_bacnet_points_live_raw", side_effect=lecture), \
+             patch("services.bacnet_forcages.forcages_actifs", return_value=forcages or {}):
+            return bv.lire_vue_en_direct(vue)
+
+    def test_forcage_gtc_signale_par_piece(self):
+        vid = bv.enregistrer_vue(self.site, "Locaux", "* · *", source="suivi", regex=self.REGEX,
+                                 roles=[{"role": "T ambiance"}, {"role": "Consigne"}])
+        vue = bv.lire_vue(vid, self.site)
+        res = self._lire(vue, {"analog-value:12": {"niveau": 8, "valeur": "21.0"},
+                               "analog-value:11": {"niveau": 16, "valeur": "22"},
+                               "analog-value:21": {"niveau": 6, "valeur": "19"}})
+        self.assertEqual(res["forces_gtc"], 1)
+        html = bv.rendre_lignes(res, vue)
+        self.assertEqual(html.count("vue-cellule-forcee"), 1)
+        self.assertIn("✋ P8", html)
+        self.assertIn("Forcé à 21.0 en priorité 8 (Manual Operator)", html)
+        self.assertNotIn("P16", html)
+        self.assertNotIn("✋ P6", html)
+        self.assertIn("1 point(s) forcé(s) hors rpinode", bv.rendre_resume(res))
+
+    def test_forcage_rpinode_garde_sa_pastille(self):
+        vid = bv.enregistrer_vue(self.site, "Locaux", "* · *", source="suivi")
+        vue = bv.lire_vue(vid, self.site)
+        f = {(501, "analog-value:12"): {"value": "21", "priority": 8, "started_at": 0, "expires_at": None}}
+        res = self._lire(vue, {"analog-value:12": {"niveau": 8, "valeur": "21"}}, forcages=f)
+        self.assertEqual((res["forces"], res["forces_gtc"]), (1, 0))
+        html = bv.rendre_lignes(res, vue)
+        self.assertIn("🔒", html)
+        self.assertNotIn("✋", html)
+
+    def test_sans_priorite_rien(self):
+        vid = bv.enregistrer_vue(self.site, "Locaux", "* · *", source="suivi")
+        res = self._lire(bv.lire_vue(vid, self.site), {})
+        self.assertEqual(res["forces_gtc"], 0)
+        self.assertNotIn("vue-cellule-forcee", bv.rendre_lignes(res))
+        self.assertNotIn("hors rpinode", bv.rendre_resume(res))
+
+
 if __name__ == "__main__":
     unittest.main()

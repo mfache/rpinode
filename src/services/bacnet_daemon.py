@@ -36,6 +36,10 @@ MQTT_PORT = 1883
 # demandé d'un coup (ex: recherche dans le dictionnaire BACnet).
 READ_CONCURRENCY_LIMIT = 4
 
+#: Types d'objets commandables (priority-array), au format « type:instance ».
+OBJETS_COMMANDABLES = ("analog-output", "analog-value", "binary-output", "binary-value",
+                       "multi-state-output", "multi-state-value")
+
 def pick_ipv4(ip_addr_output):
     """(ip, prefix) dans la sortie de `ip -o -4 addr show`, en préférant une adresse
     du chantier à une adresse de lien local 169.254.x.x (le pont br0 des boîtiers
@@ -297,6 +301,16 @@ class BacnetMqttDaemon:
         return obj_list
 
     @staticmethod
+    def _priorite_active(tableau):
+        """{niveau, valeur} de la première case non vide du priority-array (celle
+        qui commande l'objet), ou None si toutes sont vides (relinquish-default)."""
+        for i, case in enumerate(tableau or []):
+            choix = getattr(case, "_choice", None)
+            if choix and choix != "null":
+                return {"niveau": i + 1, "valeur": BacnetMqttDaemon._texte_valeur(getattr(case, choix))}
+        return None
+
+    @staticmethod
     def _texte_valeur(v):
         """Valeur lisible : un AnyAtomic (present-value d'un planning) s'affichait en repr Python."""
         if v is None:
@@ -498,13 +512,24 @@ class BacnetMqttDaemon:
                 except (Exception, ErrorRejectAbortNack) as e:
                     err = str(e)
 
-            return {
+            out = {
                 "device_id": dev_id,
                 "address": addr,
                 "object_id": obj_id,
                 "value": str(res_val) if res_val is not None else None,
                 "error": err
             }
+            # Priorité active d'un objet commandable (demandée par les vues) : sert à
+            # repérer les forçages posés par une autre GTC (Metasys : priorité 8).
+            if p.get("priority") and err is None and str(obj_id).split(":")[0] in OBJETS_COMMANDABLES:
+                async with read_semaphore:
+                    try:
+                        tableau = await asyncio.wait_for(
+                            self.app.read_property(Address(addr), obj_id, "priority-array"), timeout=3.0)
+                        out["priorite"] = self._priorite_active(tableau)
+                    except (Exception, ErrorRejectAbortNack) as e:
+                        logger.debug(f"priority-array {addr} {obj_id} illisible : {e}")
+            return out
 
         results = list(await asyncio.gather(*(_read_one(p) for p in points))) if points else []
         self.mqtt_client.publish(f"rpinode/bacnet/res/read/{job_id}", json.dumps(results))

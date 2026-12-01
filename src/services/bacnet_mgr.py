@@ -636,7 +636,10 @@ def read_bacnet_points_live_raw(points, timeout=4.0):
         dev_id = p.get("device_id")
         key = p.get("key") or f"{addr}_{obj_id}"
         key_by_pair[(addr, obj_id)] = key
-        req_points.append({"address": addr, "object_id": obj_id, "device_id": dev_id})
+        req = {"address": addr, "object_id": obj_id, "device_id": dev_id}
+        if p.get("priority"):
+            req["priority"] = True  # priorité active en plus (objets commandables)
+        req_points.append(req)
 
     job_id = str(uuid.uuid4())
     res_queue = queue.Queue()
@@ -692,6 +695,8 @@ def read_bacnet_points_live_raw(points, timeout=4.0):
                 "error": err,
                 "ts": now
             }
+            if r.get("priorite") is not None:
+                results[key]["priorite"] = r["priorite"]
 
     for p in points:
         addr = p.get("address")

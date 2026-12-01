@@ -55,6 +55,14 @@ SOURCES = {
 }
 SOURCE_PAR_DEFAUT = "dictionnaire"
 
+#: Priorités BACnet qui sont des forçages quand elles commandent un objet :
+#: 1-5 (sécurité, équipement critique), 7 et 8 (Manual Operator : forçage
+#: opérateur du Metasys ou de rpinode). 6 (minimum marche/arrêt) est automatique,
+#: 9-16 sont les priorités des programmes.
+PRIORITES_FORCAGE = {1, 2, 3, 4, 5, 7, 8}
+NOMS_PRIORITES = {1: "Manual Life Safety", 2: "Automatic Life Safety", 5: "Critical Equipment Control",
+                  8: "Manual Operator"}
+
 #: Séparateurs de mots pour deviner un repère sans regex : tout ce qui n'est
 #: ni lettre ni chiffre (_ ' . - espace…), selon la convention de la station.
 _SEPARATEUR = re.compile(r"[^0-9A-Za-zÀ-ÖØ-öø-ÿ]+")
@@ -335,8 +343,17 @@ def _lire_points(points, timeout):
         return {}
     return read_bacnet_points_live_raw(
         [{"key": str(i), "address": p["network_address"], "object_id": p["object_id"],
-          "device_id": p["device_instance"]} for i, p in enumerate(points)],
+          "device_id": p["device_instance"], "priority": True} for i, p in enumerate(points)],
         timeout=timeout)
+
+
+def forcage_externe(item):
+    """Priorité active d'un point lu si c'est un forçage ({niveau, valeur}),
+    sinon None (programme, valeur par défaut, objet non commandable)."""
+    prio = (item or {}).get("priorite")
+    if prio and prio.get("niveau") in PRIORITES_FORCAGE:
+        return prio
+    return None
 
 
 def _cellule(item, plage_min, plage_max):
@@ -370,7 +387,10 @@ def lire_vue_en_direct(vue, timeout=15.0):
     else:
         resultat = _par_point(vue, points, decoupes, brut, forcages)
     resultat.update(tronque=tronque, non_reconnus=non_reconnus,
-                    forces=sum(1 for p in points if (p["device_instance"], p["object_id"]) in forcages))
+                    forces=sum(1 for p in points if (p["device_instance"], p["object_id"]) in forcages),
+                    forces_gtc=sum(1 for i, p in enumerate(points)
+                                   if (p["device_instance"], p["object_id"]) not in forcages
+                                   and forcage_externe(brut.get(str(i)))))
     return resultat
 
 
@@ -426,6 +446,7 @@ def _par_point(vue, points, decoupes, brut, forcages=None):
             "device_instance": p["device_instance"], "object_id": p["object_id"],
             "nom": nom, "repere": repere, "etat": etat, "affichage": affichage,
             "force": (forcages or {}).get((p["device_instance"], p["object_id"])),
+            "priorite": forcage_externe(brut.get(str(i))),
         })
     return _trier_et_resumer(lignes, "points")
 
@@ -442,7 +463,8 @@ def _par_piece(roles, index_role, points, decoupes, brut, forcages=None):
         etat, affichage = _cellule(brut.get(str(i)) or {}, roles[idx]["min"], roles[idx]["max"])
         piece["cellules"][idx] = {"etat": etat, "affichage": affichage,
                                   "nom": p["object_name"], "object_id": p["object_id"],
-                                  "force": (forcages or {}).get((p["device_instance"], p["object_id"]))}
+                                  "force": (forcages or {}).get((p["device_instance"], p["object_id"])),
+                                  "priorite": forcage_externe(brut.get(str(i)))}
     lignes = []
     for pc in pieces.values():
         pc["etat"] = min((c["etat"] for c in pc["cellules"].values()), key=ORDRE_ETATS.index)
@@ -481,6 +503,10 @@ def rendre_resume(resultat):
             morceaux.append(f'<span class="{classe}">{n} {escape(libelle.lower())}</span>')
     if resultat.get("forces"):
         morceaux.append(f'<span class="vue-force">🔒 {resultat["forces"]} point(s) forcé(s)</span>')
+    if resultat.get("forces_gtc"):
+        morceaux.append(f'<span class="vue-force-gtc" title="Valeur imposée par une priorité de forçage '
+                        f'(1 à 8, hors 6), posée en dehors de rpinode : Metasys, autre GTC, opérateur">'
+                        f'✋ {resultat["forces_gtc"]} point(s) forcé(s) hors rpinode</span>')
     if resultat.get("tronque"):
         morceaux.append(f'<span class="badge-warn">limité aux {MAX_POINTS} premiers points</span>')
     non_reconnus = resultat.get("non_reconnus") or []
@@ -500,6 +526,17 @@ def _marque_force(f):
     fin = _t.strftime("%d/%m %H:%M", _t.localtime(f["expires_at"])) if f.get("expires_at") else "sans limite"
     titre = f'Forcé à {f["value"]} (priorité {f["priority"]}) depuis {debut}, jusqu\'à : {fin}'
     return f' <span class="vue-force" title="{escape(titre)}">🔒</span>'
+
+
+def _marque_priorite(prio, force=None):
+    """Pastille d'un forçage posé hors de rpinode (priorité active 1-8, hors 6) ;
+    rien si rpinode a lui-même forcé le point (sa pastille 🔒 suffit)."""
+    if not prio or force:
+        return ""
+    nom = NOMS_PRIORITES.get(prio["niveau"])
+    titre = (f'Forcé à {prio.get("valeur")} en priorité {prio["niveau"]}' + (f" ({nom})" if nom else "")
+             + " : la régulation ne commande plus ce point tant que le forçage n'est pas relâché.")
+    return f' <span class="vue-force-gtc" title="{escape(titre)}">✋ P{prio["niveau"]}</span>'
 
 
 def rendre_lignes(resultat, vue=None):
@@ -527,12 +564,16 @@ def rendre_lignes(resultat, vue=None):
                 titre = f'{c["nom"]} ({c["object_id"]})' + ("" if c["etat"] == "ok" else f" : {c_libelle}")
                 contenu = (escape(str(c["affichage"])) if c["etat"] == "ok"
                            else f'<span class="{c_classe}">{escape(str(c["affichage"]))}</span>')
-                cellules.append(f'<td class="vue-cellule vue-valeur" title="{escape(titre)}">{contenu}'
-                                f'{_marque_force(c.get("force"))}</td>')
+                gtc = _marque_priorite(c.get("priorite"), c.get("force"))
+                cellules.append(f'<td class="vue-cellule vue-valeur{" vue-cellule-forcee" if gtc else ""}" '
+                                f'title="{escape(titre)}">{contenu}'
+                                f'{_marque_force(c.get("force"))}{gtc}</td>')
             html.append(debut + "".join(cellules) + "</tr>")
         else:
+            gtc = _marque_priorite(l.get("priorite"), l.get("force"))
             html.append(debut
-                        + f'<td class="vue-valeur">{escape(str(l["affichage"]))}{_marque_force(l.get("force"))}</td>'
+                        + f'<td class="vue-valeur{" vue-cellule-forcee" if gtc else ""}">{escape(str(l["affichage"]))}'
+                          f'{_marque_force(l.get("force"))}{gtc}</td>'
                         + f'<td><code>{escape(l["object_id"])}</code></td></tr>')
     return "".join(html)
 
